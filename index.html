@@ -57,20 +57,13 @@ const user={
   profiles:async ids=>{const o={};await Promise.all(ids.map(async id=>{if(!(id in names)||!names[id]){try{const d=await getDoc(doc(fs,'users/'+id));names[id]=d.exists()?String(d.data().name||''):''}catch(_){names[id]=''}}o[id]={id,name:names[id]}}));return o},
   setName:async n=>{const id=auth.currentUser?.uid;if(!id)return;names[id]=n;await setDoc(doc(fs,'users/'+id),{name:n})}
 };
-const VO={buttery:[1,1],airy:[1.3,1.05],glassy:[.85,1],rounded:[.6,.92]};
-function utt(l){const u=new SpeechSynthesisUtterance(String(l.text||''));u.lang='fr-FR';const v=VO[l.voice]||[1,1];u.pitch=v[0];u.rate=v[1];const fr=speechSynthesis.getVoices().filter(x=>/^fr/i.test(x.lang));if(fr.length)u.voice=fr[0];return u}
-const tts='speechSynthesis' in window?{
-  add:lines=>new Promise(res=>{const a=Array.isArray(lines)?lines:[{text:lines}];a.forEach((l,i)=>{const u=utt(l);if(i===a.length-1){u.onend=res;u.onerror=res}speechSynthesis.speak(u)})}),
-  speak(lines){speechSynthesis.cancel();return this.add(lines)},
-  stop:()=>speechSynthesis.cancel()
-}:null;
 window.__fb={upload:async(code,blob,type)=>{const ext=type.includes('webm')?'webm':type.includes('ogg')?'ogg':'m4a';const r=ref(stg,`vocaux/${code}/${Date.now()}_${auth.currentUser.uid.slice(0,6)}.${ext}`);await uploadBytes(r,blob,{contentType:type});return getDownloadURL(r)}};
 // Le pseudo n'est plus demandé à l'arrivée : le jeu le demande au moment de jouer (voir ensureName).
 onAuthStateChanged(auth,u=>{
   if(!u){signInAnonymously(auth).catch(()=>window.__fbResolve({}));return}
   let n='';try{n=localStorage.getItem('tdp-name')||''}catch(_){}
   if(n){names[u.uid]=n;setDoc(doc(fs,'users/'+u.uid),{name:n}).catch(()=>{})}
-  window.__fbResolve({db,user,tts});
+  window.__fbResolve({db,user});
 });
 </script>
 <title>Tribunal des Potes</title>
@@ -588,7 +581,7 @@ const PH=[
  {n:'Manche 2 · La défense',t:'La défense',d:60,who:['avocat','accuse','temoin'],call:{bled:'Avocat, sauve ton client, wallah il en a besoin.',theatre:'Maître, défendez l’indéfendable !'}},
  {n:'Manche 3 · Les répliques',t:'Les répliques',d:45,who:['procureur','avocat','accuse','temoin'],call:{bled:'Dernier round. Tout le monde parle, mais avec respect.',theatre:'Dernières répliques ! Que le meilleur gagne.'}},
  {n:'Le vote du public',t:'Le vote',d:20,who:[],call:{bled:'Coupable ou innocent ? Votez, khlass.',theatre:'Peuple du tribunal, votez !'}}];
-let db=null,user=null,sample=null,dict=null,tts=null,me=null;
+let db=null,user=null,sample=null,dict=null,me=null;
 let sev=1,mode='ia',style='bled',cur=null,S={sess:null,players:{},msgs:[]},subs=[],homeSub=null,names={},vGuilty=true;
 let talking={},sceneKey='',msgLoaded=false,lastStamp='',lastStampSeen=false,emptyLine='',delibLine='',lastPhase=null,advancing=false,ruling=new Set(),objUsed={},lastReact=0,muted=false;
 try{muted=localStorage.getItem('tdp-mute')==='1'}catch(_){}
@@ -601,6 +594,65 @@ const STY={
  theatre:{juge:'Le Juge Théâtral',vide:['Le silence est assourdissant. Le procureur ouvrira-t-il les débats ?','La salle retient son souffle.'],delib:['Le juge médite face à la fenêtre, sous la pluie…','Le juge consulte sa conscience. Et son horoscope.','POV : tu attends un verdict et le juge fait de l’aura farming…']}};
 const sty=()=>STY[S.sess?.style]||STY.bled;
 const name=id=>id===me?'toi':(names[id]||'Quelqu’un');
+
+/* ---------- voix : la meilleure voix française du téléphone, une voix par rôle, sans emojis ni retard ---------- */
+const Voice=(()=>{
+  const ok='speechSynthesis' in window&&'SpeechSynthesisUtterance' in window;
+  let list=[],asg={},pending=0;
+  const MAL=/(^|[\s(])(thomas|daniel|henri|paul|claude|jacques|nicolas|antoine|mathieu|r[ée]my|jean|pierre|louis|fran[cç]ois|olivier|guillaume|grand-?p[eè]re|grandpa|eddy|reed|rocko|f[ée]lix|vincent|alain|marc|yves|g[ée]rard|bernard|fabrice|j[ée]r[ôo]me|julien|alexandre|arnaud|thierry|laurent|s[ée]bastien|beno[iî]t|maxime|hugo|tristan|yannick|gilles)/i;
+  const FEM=/(^|[\s(])(am[ée]lie|aur[ée]lie|audrey|marie|c[ée]line|julie|hortense|denise|[ée]lo[iï]se|vivienne|flo|sandy|shelley|grand-?m[eè]re|grandma|virginie|l[ée]a|charlotte|chantal|isabelle|sophie|claire|juliette|nathalie|sylvie|brigitte|coralie|elsa|jos[ée]phine|yvette|caroline|ariane|manon|ana[iï]s|sarah|chlo[ée]|emma|camille|mathilde|laure|lucie|zo[ée]|ad[eè]le|google)/i;
+  const ROBOT=/(albert|bad news|bahh|bells|boing|bubbles|cellos|good news|jester|organ|superstar|trinoids|whisper|wobble|zarvox|deranged|hysterical|ralph|fred|junior|kathy|princess)/i;
+  const OLD=/(^|[\s(])(eddy|flo|reed|rocko|sandy|shelley|grandma|grandpa|grand-?m[eè]re|grand-?p[eè]re)/i;
+  // Plus le score est haut, plus la voix est naturelle (voix premium / améliorées / neuronales d'abord).
+  const score=v=>{const n=v.name||'';let s=/^fr[-_]fr/i.test(v.lang)?8:2;
+    if(/premium/i.test(n))s+=60;else if(/(enhanced|am[ée]lior)/i.test(n))s+=45;
+    if(/(natural|neural|naturel|multilingual)/i.test(n))s+=40;if(/google/i.test(n))s+=28;if(/online/i.test(n))s+=6;
+    if(v.localService===false)s+=4;if(/(^|[\s(])(thomas|audrey|aur[ée]lie|am[ée]lie|marie|daniel|denise|henri|[ée]lo[iï]se|vivienne|r[ée]my)/i.test(n))s+=12;
+    if(OLD.test(n))s-=35;if(ROBOT.test(n))s-=120;if(v.default)s+=1;return s};
+  const gOf=v=>FEM.test(v.name||'')?'f':MAL.test(v.name||'')?'m':null;
+  function load(){if(!ok)return;try{list=speechSynthesis.getVoices().filter(v=>/^fr/i.test(v.lang||'')).sort((a,b)=>score(b)-score(a))}catch(_){list=[]}asg={}}
+  if(ok){load();try{speechSynthesis.addEventListener('voiceschanged',load)}catch(_){try{speechSynthesis.onvoiceschanged=load}catch(e){}}}
+  function pick(sp){
+    if(!list.length)load();if(!list.length)return null;
+    const had=asg[sp.k];if(had&&list.includes(had))return had;
+    const used=new Set(Object.values(asg)),top=score(list[0]),good=list.filter(v=>score(v)>=top-25);
+    const v=good.find(v=>gOf(v)===sp.g&&!used.has(v))||good.find(v=>!used.has(v))||good.find(v=>gOf(v)===sp.g)||list[0];
+    asg[sp.k]=v;return v;
+  }
+  let EMO=null;try{EMO=new RegExp('[\\p{Extended_Pictographic}\\u{1F1E6}-\\u{1F1FF}\\u{1F3FB}-\\u{1F3FF}\\uFE0F\\u200D\\u20E3]','gu')}catch(_){EMO=/[\u2190-\u2BFF\uFE0F\u200D\u20E3]|[\uD83C-\uDBFF][\uDC00-\uDFFF]/g}
+  // Texte lisible à voix haute : sans emojis, sans guillemets, « -1000 » devient « moins 1000 »…
+  const clean=t=>String(t||'').replace(/https?:\/\/\S+/g,'').replace(EMO,'').replace(/[«»"“”]/g,'').replace(/(^|\s)-\s?(\d)/g,'$1moins $2').replace(/(^|\s)\+\s?(\d)/g,'$1plus $2')
+    .replace(/…\s*(?=[a-zà-ÿ])/g,', ').replace(/…/g,'.').replace(/([!?.]){2,}/g,'$1').replace(/\bmdr\b/gi,'mort de rire').replace(/\bptdr\b/gi,'pété de rire').replace(/\bpnj\b/gi,'P N J').replace(/\bhchouma\b/gi,'achouma').replace(/\s+/g,' ').replace(/\s+([,.;:!?])/g,'$1').replace(/^[,.;:!?\s]+/,'').trim();
+  const chunks=t=>{const out=[];let c='';for(const p of (t.match(/[^.!?]+[.!?]*/g)||[t])){const x=p.trim();if(!x)continue;if(c&&(c+' '+x).length>170){out.push(c);c=x}else c=c?c+' '+x:x}if(c)out.push(c);return out};
+  const OFF={juge:-.05,procureur:0,avocat:.04,accuse:.07,temoin:.03,public:.02};
+  function utter(t,sp){
+    const u=new SpeechSynthesisUtterance(t);u.lang='fr-FR';const v=pick(sp);if(v){u.voice=v;u.lang=v.lang}
+    const shared=v&&Object.keys(asg).some(k=>k!==sp.k&&asg[k]===v);
+    u.pitch=Math.max(.82,Math.min(1.2,(sp.p||1)+(shared?OFF[sp.k.replace(/^bot-/,'')]||0:0)));u.rate=(sp.r||1)*(.98+Math.random()*.04);u.volume=1;return u;
+  }
+  // prio 0 : bavardage (sauté si la voix a du retard) · 1 : annonce · 2 : verdict ou bouton 🔊 (coupe le reste)
+  function say(text,sp,prio){
+    if(!ok||muted)return;const t=clean(text);if(!t)return;
+    try{if(!speechSynthesis.speaking&&!speechSynthesis.pending)pending=0}catch(_){}
+    const flush=prio>=2||(prio===1&&pending>=2);
+    if(!flush&&!prio&&pending>=2)return;
+    const go=()=>chunks(t).forEach(c=>{const u=utter(c,sp);pending++;const done=()=>{pending=Math.max(0,pending-1)};u.onend=done;u.onerror=done;try{speechSynthesis.resume();speechSynthesis.speak(u)}catch(_){done()}});
+    if(flush){try{speechSynthesis.cancel()}catch(_){}pending=0;setTimeout(go,80)}else go();
+  }
+  const basic=()=>{if(!list.length)load();return !list.some(v=>/(premium|enhanced|am[ée]lior|natural|neural|google)/i.test(v.name||''))};
+  return{ok,say,load,clean,basic,reset:()=>{asg={}},stop:()=>{try{speechSynthesis.cancel()}catch(_){}pending=0},voices:()=>list.map(v=>v.name)};
+})();
+const FEMN=/(fatou|brigitte|sabrina|chantal|nadia)/i;
+function vspec(role,m){
+  const s=S.sess,th=s?.style==='theatre';
+  if(role==='juge')return{k:'juge',g:'m',p:th?.97:.93,r:th?.92:.96};
+  if(m&&m.bot){const f=m.bot==='accuse'?s?.g==='f':FEMN.test(botName(m.bot));return{k:'bot-'+m.bot,g:f?'f':'m',p:1,r:m.bot==='accuse'?1.06:1.02}}
+  if(role==='procureur')return{k:'procureur',g:'m',p:1,r:1.03};
+  if(role==='avocat')return{k:'avocat',g:'f',p:1.02,r:1.02};
+  if(role==='accuse')return{k:'accuse',g:s?.g==='f'?'f':'m',p:1.04,r:1.07};
+  if(role==='temoin')return{k:'temoin',g:'f',p:1,r:1.04};
+  return{k:'public',g:'m',p:1.02,r:1.04};
+}
 
 /* ---------- sons ---------- */
 let AC=null;
@@ -619,9 +671,9 @@ function snd(kind){
     if(kind==='lvl'){[523,659,784,1047,1319].forEach((f,i)=>o(f,i*.09,.32,'triangle',.16));o(1568,.5,.5,'sine',.12)}
   }catch(_){}
 }
-$('mute').addEventListener('click',()=>{muted=!muted;if(muted&&tts)try{tts.stop()}catch(_){};$('mute').textContent=muted?'🔇':'🔊';try{localStorage.setItem('tdp-mute',muted?'1':'0')}catch(_){};if(!muted)snd('pop')});
+$('mute').addEventListener('click',()=>{muted=!muted;if(muted)Voice.stop();$('mute').textContent=muted?'🔇':'🔊';try{localStorage.setItem('tdp-mute',muted?'1':'0')}catch(_){};if(!muted)snd('pop')});
 $('mute').textContent=muted?'🔇':'🔊';
-addEventListener('pointerdown',function un(){removeEventListener('pointerdown',un,true);try{AC=AC||new (window.AudioContext||window.webkitAudioContext)();AC.resume()}catch(_){}try{if('speechSynthesis' in window){const u=new SpeechSynthesisUtterance(' ');u.volume=0;speechSynthesis.speak(u)}}catch(_){}},true);
+addEventListener('pointerdown',function un(){removeEventListener('pointerdown',un,true);try{AC=AC||new (window.AudioContext||window.webkitAudioContext)();AC.resume()}catch(_){}try{if('speechSynthesis' in window){const u=new SpeechSynthesisUtterance(' ');u.volume=0;speechSynthesis.speak(u);Voice.load()}}catch(_){}},true);
 
 /* ---------- persos ---------- */
 const SKINS={kevin:{n:'Le Kevin',sk:'#f1c27d',sh:'#ff7a1a',a:'cap'},boss:{n:'Le Boss',sk:'#8d5524',sh:'#2b2b33',a:'shades'},gamer:{n:'Le Gamer',sk:'#c68642',sh:'#6c2bd9',a:'headset'},roi:{n:'Le Roi',sk:'#e0ac69',sh:'#1b5fd1',a:'crown'},diva:{n:'La Diva',sk:'#ffdbac',sh:'#ff4fa3',a:'hair'},ninja:{n:'Le Ninja',sk:'#a26a42',sh:'#222',a:'ninja'},tonton:{n:'Le Tonton',sk:'#c68642',sh:'#0f7a39',a:'stache'},robot:{n:'Le Robot',sk:'#b8c4d6',sh:'#5b6b82',a:'robot'}};
@@ -772,7 +824,8 @@ function enter(code){
   leave(true);cur=code;S={sess:null,players:{},msgs:[]};
   lastStamp='';lastStampSeen=false;feedH=null;feedN=0;lastTurn=null;emptyLine='';delibLine='';sceneKey='';talking={};msgLoaded=false;lastPhase=null;ruling=new Set();
   $('judgeBox').dataset.on='';$('judgeBox').innerHTML='';$('skins').dataset.k='';$('court').innerHTML='';$('voteBox').innerHTML='';
-  lastRound=null;vbH='';nextCase=null;nextEdit=false;botPlan={key:'',q:[]};$('verdictBox').innerHTML='';$('cards').dataset.k='';$('quick').dataset.k='';
+  lastRound=null;vbH='';nextCase=null;nextEdit=false;botPlan={key:'',q:[]};Voice.reset();
+  try{if(Voice.ok&&!muted&&/iPhone|iPad|iPod/.test(navigator.userAgent)&&Voice.basic()&&!localStorage.getItem('tdp-vtip')){localStorage.setItem('tdp-vtip','1');setTimeout(()=>toast('🎙️ Astuce : pour des voix plus humaines, télécharge une voix française « Premium » ou « Améliorée » dans Réglages › Accessibilité › Contenu énoncé › Voix.',8000),4500)}}catch(_){}$('verdictBox').innerHTML='';$('cards').dataset.k='';$('quick').dataset.k='';
   ['caseBox','roles','startBox','players','nextBox','xpBox'].forEach(i=>{$(i).__h=null;$(i).innerHTML=''});
   try{history.replaceState(null,'','#'+code)}catch(_){}
   $('home').hidden=true;$('room').hidden=false;window.scrollTo(0,0);anim($('room'));
@@ -827,7 +880,7 @@ const isDriver=()=>S.sess?.by===me;
 
 const setH=(el,h)=>{if(el.__h!==h){el.__h=h;el.innerHTML=h}};
 let lastRound=null,vbH='',nextCase=null,nextEdit=false,lastAward=null,pendingStart=null,usedQ={k:'',s:new Set()};
-function caseIntro(){const s=S.sess;if(!s)return;introTxt(s.acc,'« '+s.fa+' »','⚖️ Affaire '+cur)}
+function caseIntro(){const s=S.sess;if(!s)return;introTxt(s.acc,'« '+s.fa+' »','⚖️ Affaire '+cur);Voice.say(`Affaire ${s.acc}. ${s.fa}.`,vspec('juge'),1)}
 function renderRoom(){
   if(!cur)return;const s=S.sess;
   if(!s){$('caseBox').innerHTML='<div style="color:#6b6064">Ce procès n’existe plus.</div>';return}
@@ -1104,7 +1157,7 @@ function introTxt(big,sub,small){
   const o=$('ovl');o.innerHTML=`<div class="ov intro">${small?`<small>${esc(small)}</small>`:''}<b>${esc(big)}</b><span>${esc(sub)}</span></div>`;
   clearTimeout(introTxt.t);introTxt.t=setTimeout(()=>o.innerHTML='',1950);
 }
-function intro(p){const P=PH[p];introTxt(P.t,P.call[S.sess?.style==='theatre'?'theatre':'bled'],p<3?'Manche '+(p+1)+' sur 3':'Dernière étape')}
+function intro(p){const P=PH[p],call=P.call[S.sess?.style==='theatre'?'theatre':'bled'];introTxt(P.t,call,p<3?'Manche '+(p+1)+' sur 3':'Dernière étape');Voice.say(call,vspec('juge'),1)}
 function objOverlay(m){
   snd('obj');shake();buzz([60,40,120]);
   const o=$('ovl');o.innerHTML=`<div class="ov objo"><div class="burst">OBJECTION&nbsp;!</div><div class="objc">${av(skinOf(m.uid))}</div><span>${esc((ROLES[m.role]||ROLES.public).n)} · ${esc(name(m.uid))}</span></div>`;
@@ -1119,7 +1172,7 @@ function confetti(n){if(RM)return;const C=['#ffd400','#fff','#25d366','#ff4fa3',
 function verdictSpeech(s,v){const c=cx(s);return `Affaire ${s.acc}. Le tribunal déclare ${s.acc} ${v.coupable?'coupable':'acquitté'+c.e} ! ${v.coupable&&v.peine?'Condamné'+c.e+' à '+v.peine+'. ':''}${v.motifs||''} ${v.replique||''}`}
 function effects(v){
   snd(v.coupable?'guilty':'free');buzz([100,60,200]);
-  if(!muted&&tts){const s=S.sess;setTimeout(()=>{try{tts.speak([{text:verdictSpeech(s,v),voice:'rounded',language:'fr'}]).catch(()=>{})}catch(_){}},900)}
+  if(!muted&&Voice.ok){const s=S.sess;setTimeout(()=>Voice.say(verdictSpeech(s,v),vspec('juge'),2),900)}
   if(RM)return;shake();
   const f=document.createElement('div');f.className='flash';document.body.appendChild(f);setTimeout(()=>f.remove(),600);
   if(!v.coupable||(v.aura??0)>0)confetti(50);
@@ -1204,15 +1257,18 @@ $('objBtn').addEventListener('click',async()=>{
   const k=cur+':'+(S.sess.round||0)+':'+ph();if(objUsed[k]||!playing())return;objUsed[k]=1;$('objBtn').disabled=true;
   try{await db.collection(`sessions/${cur}/msgs`).add({uid:me,role:myRole(),type:'objection',text:'OBJECTION !',at:Date.now(),rd:S.sess?.round||0})}catch(_){objUsed[k]=0;toast("Objection pas envoyée.")}
 });
+// Lecture à voix haute : chaque rôle a sa voix, on ne relit pas tes propres messages.
 function speakAuto(m){
-  if(muted||!tts||m.uid===undefined||m.type==='voice')return;const r=ROLES[m.role]||ROLES.public;
-  const text=m.type==='objection'?'Objection !':m.type==='piece'?'Pièce à conviction : '+(CARD[m.k]?.n||''):String(m.text||'');
-  if(!text)return;try{tts.add([{text,voice:m.type==='ruling'?'rounded':r.v,language:'fr'}]).catch(()=>{})}catch(_){}
+  if(muted||!Voice.ok||m.uid===undefined||m.type==='voice'||m.type==='react'||m.type==='phase')return;
+  if(m.uid===me&&!m.bot&&!m.byIa&&!m.type)return;
+  const role=m.type==='ruling'?'juge':m.role;
+  const text=m.type==='objection'?'Objection !':m.type==='piece'?'Pièce à conviction : '+(CARD[m.k]?.n||'')+' !':String(m.text||'');
+  Voice.say(text,vspec(role,m),m.type?1:0);
 }
-function say(lines){if(!tts)return toast("La lecture à voix haute n'est pas disponible ici.");tts.speak(lines).catch(e=>{if(e?.code==='not_granted')toast('Lecture désactivée.')})}
+function say(text,sp){if(!Voice.ok)return toast("La lecture à voix haute n'est pas disponible ici.");Voice.say(text,sp,2)}
 $('feed').addEventListener('click',async e=>{
   const b=e.target.closest('[data-say]');
-  if(b){const m=S.msgs.find(x=>x.id===b.dataset.say);if(!m)return;const r=ROLES[m.role]||ROLES.public;return say([{text:`${r.n}. ${m.text}`,voice:r.v,language:'fr'}])}
+  if(b){const m=S.msgs.find(x=>x.id===b.dataset.say);if(!m)return;return say(String(m.text||''),vspec(m.role,m))}
   const rb=e.target.closest('[data-rule]');
   if(rb){const ok=rb.dataset.ok==='1';try{await db.collection(`sessions/${cur}/msgs`).add({uid:me,role:'juge',type:'ruling',ref:rb.dataset.rule,accordee:ok,text:ok?'Objection accordée. Temps de parole réduit !':'Objection rejetée. On continue.',at:Date.now(),rd:S.sess?.round||0})}catch(_){toast('Décision pas enregistrée.')}}
 });
@@ -1220,7 +1276,7 @@ document.addEventListener('click',async e=>{
   const id=e.target.id;const s=S.sess;if(!s||!cur)return;
   if(id==='startGo'){snd('knock');startGame()}
   if(id==='skip'){advance()}
-  if(id==='sayV'&&s.verdict)say([{text:verdictSpeech(s,s.verdict),voice:'rounded',language:'fr'}]);
+  if(id==='sayV'&&s.verdict)say(verdictSpeech(s,s.verdict),vspec('juge'));
   if(id==='shareV'&&s.verdict)shareVerdict();
   if(id==='reopen'){try{await db.doc('sessions/'+cur).update({status:'audience',verdict:null,phase:-1,phaseEnd:0,pd:0,round:(s.round||0)+1,bots:null,rot:null,at:Date.now()})}catch(_){toast('Impossible de rouvrir.')}}
   if(id==='nxRoll'){nextCase=Object.keys(S.players).length>=2&&Math.random()<.6?suggestNext():randCase();nextEdit=false;snd('pop');renderNext()}
@@ -1426,7 +1482,7 @@ Réponds uniquement avec ce JSON : {"accordee":true,"phrase":"…"}`;
 /* ---------- démarrage ---------- */
 const use=n=>window.claude?.use?window.claude.use(n).catch(()=>null):Promise.resolve(null);
 (async()=>{
-  [db,user,sample,dict,tts]=await Promise.all(['db','user','sample','dictation','tts'].map(use));
+  [db,user,sample,dict]=await Promise.all(['db','user','sample','dictation'].map(use));
   if(!db){$('noDb').textContent="Pour jouer à plusieurs, ouvre cette page connecté à ton compte Claude.";$('noDb').hidden=false;$('list').innerHTML='<div class="empty">Indisponible ici.</div>';return}
   me=await user?.id();
   if(!me){$('noDb').textContent="Connecte-toi pour ouvrir ou rejoindre un procès.";$('noDb').hidden=false}
