@@ -505,11 +505,14 @@ function renderHome(){
     const pm=homeP[x.id]?.pl||{},pl=Object.values(pm),ids=Object.keys(pm),taken=new Set(pl.map(p=>p.role));
     const main=['procureur','avocat','accuse'].concat(x.mode==='humain'?['juge']:[]);
     const free=main.filter(r=>!taken.has(r));
-    const stale=(typeof x.phase==='number'&&x.phase>=0&&x.phase<PH.length&&x.phaseEnd&&now-x.phaseEnd>120000)||(!(x.phase>=0)&&now-(x.at||0)>30*60e3);
-    return {x,n:pl.length,free,mine:x.by===me,ok:!stale&&ids.length>0};
+    // Une partie n'est plus cachée au bout de 2 min : elle reste visible 1 h sans activité (2 h en lobby), et toujours pour son créateur.
+    const stale=(typeof x.phase==='number'&&x.phase>=0&&x.phase<PH.length&&x.phaseEnd&&now-x.phaseEnd>60*60e3)||(!(x.phase>=0)&&now-(x.at||0)>2*3600e3);
+    const mine=x.by===me;
+    return {x,n:pl.length,free,mine,ok:(!stale||mine)&&ids.length>0};
   }).filter(r=>r.ok&&(r.free.length||r.mine));
   const pub=rows.filter(r=>r.x.public!==false).slice(0,5),priv=rows.filter(r=>r.x.public===false&&!r.mine).slice(0,3),mineP=rows.filter(r=>r.x.public===false&&r.mine).slice(0,2);
-  const meta=r=>`${typeof r.x.phase==='number'&&r.x.phase>=0?'<span class="live">🔴 En jeu</span>':'<span>⏳ Lobby</span>'}<span>👥 ${r.n}</span>`;
+  const paused=x=>typeof x.phase==='number'&&x.phase>=0&&x.phase<PH.length&&x.phaseEnd&&now-x.phaseEnd>30000;
+  const meta=r=>`${paused(r.x)?'<span>⏸️ En pause</span>':typeof r.x.phase==='number'&&r.x.phase>=0?'<span class="live">🔴 En jeu</span>':'<span>⏳ Lobby</span>'}<span>👥 ${r.n}</span>`;
   let h=[...pub,...mineP].map(r=>`<div class="game"><div><b>${esc(r.x.acc)}</b><div class="fa">${esc(r.x.fa)}</div></div><button type="button" data-c="${esc(r.x.id)}">${r.mine?'Revenir':'Rejoindre'}</button><div class="meta">${r.mine?`<span class="live" style="background:#141014">👑 Ta partie</span><span data-del="${esc(r.x.id)}" style="cursor:pointer;background:#ffe1e5;color:#b30d27">🗑️ Supprimer</span>`:''}${r.x.public===false?'<span>🔒 Privée</span>':''}${meta(r)}<span>${r.x.mode==='humain'?'🧑‍⚖️':r.x.style==='theatre'?'🎭':'🧔'}</span>${r.free.map(q=>`<span class="free">${ROLES[q].ic} ${ROLES[q].n} libre</span>`).join('')}</div></div>`).join('');
   h+=priv.map(r=>`<div class="game"><div><b>🔒 Partie privée</b><div class="fa">Il faut le code pour entrer</div></div><button type="button" data-code="1">Code</button><div class="meta">${meta(r)}</div></div>`).join('');
   if(pub.length<3)h+=EXEMPLES.slice(0,3-pub.length).map((e,i)=>`<div class="game" style="background:rgba(255,255,255,.86)"><div><b>${esc(e.acc)}</b><div class="fa">${esc(e.fa)}</div></div><button type="button" data-ex="${i}">Lancer</button><div class="meta"><span>✨ Exemple</span><span>${esc(SEV[e.sev])}</span></div></div>`).join('');
@@ -700,8 +703,15 @@ setInterval(()=>{
   if(b)b.style.width=Math.min(100,left/PH[p].d*100)+'%';
   if(left<=5&&left>0&&left!==lastTick){lastTick=left;snd('tick')}
   const late=Date.now()-s.phaseEnd;
+  // Salle restée vide (plus de 30 s de retard) : on reprend la manche au lieu de la sauter.
+  if(late>30000&&!advancing&&myRole()!=='public'){resumePhase();return}
   if(late>0&&!advancing&&(isDriver()||(late>8000&&myRole()!=='public')))advance();
 },250);
+async function resumePhase(){
+  const p=ph();if(advancing||p<0||p>=PH.length)return;advancing=true;
+  try{await db.doc('sessions/'+cur).update({phaseEnd:Date.now()+PH[p].d*1000});toast('▶️ La partie reprend !')}catch(_){}
+  setTimeout(()=>advancing=false,800);
+}
 async function advance(){
   const s=S.sess,p=ph();if(!s||advancing)return;advancing=true;
   try{
